@@ -1,13 +1,9 @@
 
+
 import streamlit as st
 import numpy as np
-import mediapipe as mp
+import cv2
 import io
-import os
-import urllib.request
-
-from mediapipe.tasks import python
-from mediapipe.tasks.python import vision
 
 from PIL import Image, ImageDraw, ImageOps
 from tensorflow.keras.models import load_model
@@ -30,32 +26,20 @@ def load_face_model():
 model = load_face_model()
 
 
-# MEDIAPIPE YÜZ TESPİT MODELİ
+# OPENCV YÜZ TESPİT MODELİ
 @st.cache_resource
 def load_face_detector():
-
-    model_path = "blaze_face_short_range.tflite"
-
-    if not os.path.exists(model_path):
-        url = (
-            "https://storage.googleapis.com/mediapipe-models/"
-            "face_detector/blaze_face_short_range/float16/1/"
-            "blaze_face_short_range.tflite"
-        )
-
-        urllib.request.urlretrieve(url, model_path)
-
-    base_options = python.BaseOptions(
-        model_asset_path=model_path
+    cascade_path = (
+        cv2.data.haarcascades +
+        "haarcascade_frontalface_default.xml"
     )
 
-    options = vision.FaceDetectorOptions(
-        base_options=base_options,
-        running_mode=vision.RunningMode.IMAGE,
-        min_detection_confidence=0.5
-    )
+    detector = cv2.CascadeClassifier(cascade_path)
 
-    return vision.FaceDetector.create_from_options(options)
+    if detector.empty():
+        raise RuntimeError("Face detector could not be loaded.")
+
+    return detector
 
 
 face_detector = load_face_detector()
@@ -88,36 +72,39 @@ def prepare_image(image):
 
     image_array = np.array(image)
 
-    mp_image = mp.Image(
-        image_format=mp.ImageFormat.SRGB,
-        data=image_array
+    gray = cv2.cvtColor(
+        image_array,
+        cv2.COLOR_RGB2GRAY
     )
 
-    results = face_detector.detect(mp_image)
+    faces = face_detector.detectMultiScale(
+        gray,
+        scaleFactor=1.1,
+        minNeighbors=5,
+        minSize=(40, 40)
+    )
 
-    if not results.detections:
+    if len(faces) == 0:
         return None, None
 
-    box = results.detections[0].bounding_box
+    # En büyük yüzü seç
+    x, y, w, h = max(
+        faces,
+        key=lambda face: face[2] * face[3]
+    )
 
-    width, height = image.size
+    height, width = gray.shape
 
-    x1 = box.origin_x
-    y1 = box.origin_y
-    x2 = x1 + box.width
-    y2 = y1 + box.height
+    # Yüz çevresine boşluk ekle
+    x1 = max(0, x - int(w * 0.20))
+    x2 = min(width, x + w + int(w * 0.20))
 
-    face_width = x2 - x1
-    face_height = y2 - y1
+    y1 = max(0, y - int(h * 0.20))
+    y2 = min(height, y + h + int(h * 0.20))
 
-    # Yüz çevresine biraz boşluk ekle
-    x1 = max(0, x1 - int(face_width * 0.20))
-    x2 = min(width, x2 + int(face_width * 0.20))
+    face_array = image_array[y1:y2, x1:x2]
 
-    y1 = max(0, y1 - int(face_height * 0.20))
-    y2 = min(height, y2 + int(face_height * 0.20))
-
-    face = image.crop((x1, y1, x2, y2))
+    face = Image.fromarray(face_array)
 
     # Kare görüntü oluştur
     side = max(face.size)
@@ -139,10 +126,10 @@ def prepare_image(image):
     # 96x96 boyutuna getir
     face = square.resize((96, 96))
 
-    gray = face.convert("L")
+    gray_face = face.convert("L")
 
     input_data = (
-        np.array(gray)
+        np.array(gray_face)
         .astype("float32") / 255.0
     )
 
@@ -206,13 +193,11 @@ if uploaded_file is not None:
 
     else:
 
-        # TAHMİN
         predictions = model.predict(
             input_data,
             verbose=0
         )[0]
 
-        # NOKTALARI ÇİZ
         result_image = draw_landmarks(
             face_image,
             predictions
@@ -238,7 +223,6 @@ if uploaded_file is not None:
                 use_container_width=True
             )
 
-        # KOORDİNATLAR
         st.subheader("Predicted Coordinates")
 
         points = predictions.reshape(15, 2)
@@ -249,7 +233,6 @@ if uploaded_file is not None:
                 f"**{name}:** X = {x:.2f}, Y = {y:.2f}"
             )
 
-        # SONUCU İNDİR
         buffer = io.BytesIO()
 
         result_image.save(
@@ -267,3 +250,4 @@ if uploaded_file is not None:
 else:
 
     st.info("Please upload a face image to start.")
+
